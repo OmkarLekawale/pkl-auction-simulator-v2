@@ -2,14 +2,17 @@
 
 # goal is to return a policy : deceasion engine
 
+import logging
 import numpy as np
 
 from auction_sim.core.models import Team, Player
 from auction_sim.decision_engine.rule_based.adaptive_valuation.engine import HeuresticPolicy
 
+logger = logging.getLogger(__name__)
+
 
 def get_model_based_policy():
-    print("No model based models yet!") 
+    logger.warning("No model-based policies are available yet")
 
 def get_rule_based_policy(
         user : Team,

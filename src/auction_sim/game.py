@@ -9,12 +9,16 @@ Interactive PKL auction CLI:
 - QoL options: skip entire roles, set a price threshold to auto-skip prompts.
 """
 
+import logging
 import sys
 import traceback
+from auction_sim.logging_config import setup_config
 import constants as cns
 import data.data_loader as data_loader
 from env.pkl_auction_env import PKLAuctionEnv
 from policies.heurestic_policy import HeuresticPolicy
+
+logger = logging.getLogger(__name__)
 
 # ---- helpers for robust input ----
 def input_int(prompt, min_v=None, max_v=None, default=None):
@@ -65,12 +69,14 @@ def input_yes_no(prompt, default="n"):
 
 # ---- main game logic ----
 def main():
+    setup_config()
     try:
         print("Loading data...")
         Teams, Players, total_players_by_role, max_attack, max_defense = data_loader.get_data()
 
         n_teams = len(Teams)
         print(f"Loaded {n_teams} teams and {len(Players)} players.")
+        logger.info("Loaded auction data teams=%s players=%s", n_teams, len(Players))
 
         # show teams
         print("\nTeams:")
@@ -98,6 +104,7 @@ def main():
         if not confirm:
             print("Aborted by user.")
             return
+        logger.info("Starting auction for team %s", user_team.name)
 
         # create environment
         env = PKLAuctionEnv(Teams, Players, total_players_by_role, max_attack, max_defense)
@@ -134,7 +141,22 @@ def main():
                 action = cns.ACTION_PASS
 
             # perform step
+            logger.debug(
+                "Auction turn player=%s team=%s phase=%s price=%s action=%s",
+                env.state.ctx.player.name,
+                env.state.current_team().name,
+                env.state.phase,
+                env.state.ctx.current_price,
+                cns.ACTION_LIST[action],
+            )
             obs, reward, terminated, truncated, info = env.step(action)
+            logger.debug(
+                "Auction state player_index=%s phase=%s done=%s reward=%s",
+                getattr(env, "player_idx", None),
+                env.state.phase,
+                env.done,
+                reward,
+            )
 
             # detect player index change -> previous player's auction finished
             curr_player_idx = getattr(env, "player_idx", None)
@@ -169,11 +191,14 @@ def main():
                     if owner:
                         sold_to_user = (owner.team_id == user_team_id)
                         if sold_to_user:
+                            logger.info("Player sold to user team player=%s role=%s price=%s", name, role, final_price)
                             print(f"\n>>> {name} ({role}) SOLD to you for {final_price}")
                         else:
+                            logger.info("Player sold player=%s role=%s team=%s price=%s", name, role, owner.name, final_price)
                             print(f"\n>>> {name} ({role}) sold to {owner.name} for {final_price}")
                     else:
                         # unsold -> prompt user (respect skip settings)
+                        logger.info("Player unsold player=%s role=%s price=%s", name, role, final_price)
                         print(f"\n>>> {name} ({role}) went UNSOLD at price {final_price}")
                         skip_for_role = (role in skip_roles)
                         skip_for_price = (price_skip > 0 and final_price is not None and final_price > price_skip)

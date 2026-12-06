@@ -1,4 +1,5 @@
 from itertools import combinations
+import logging
 import math
 import random
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from auction_sim.decision_engine.constants import PHASE_DONE, PHASE_FBM_ORIG, PH
 from auction_sim.decision_engine.constants import ACTION_BID, ACTION_FBM_INCR_10, ACTION_FBM_INCR_20, ACTION_FBM_TAKE, ACTION_FBM_USE, ACTION_PASS, ACTION_PAY, ACTION_LIST
 from auction_sim.core.models import Player, Team, PlayerAuction
 from auction_sim.decision_engine.rule_based.adaptive_valuation.target_player_role_distribution import distribution
+
+logger = logging.getLogger(__name__)
 
 ROLE_CAP = {r: 3 for r in ROLE_LIST}
 SIDE_DEF_CAP = 3
@@ -53,36 +56,48 @@ class HeuresticPolicy:
         if self.current_player is not player_auction.player:
             self.current_player = player_auction.player
             self.fair_price = self.get_fair_price()
-            print(f"team : {self.user.name}, fair price calculate : {self.fair_price} \n")
+            logger.debug("Team %s fair price for %s: %.2f", self.user.name, self.current_player.name, self.fair_price)
 
         phase = player_auction.phase
         current_price = player_auction.current_price
+        action = ACTION_PASS
 
         if phase == PHASE_NORMAL:
             if self.fair_price >= 1 + current_price and action_masks[ACTION_BID]:
-                return ACTION_BID, None
+                action = ACTION_BID
              
         elif phase == PHASE_FBM_ORIG:
             if self.fair_price >= current_price and action_masks[ACTION_FBM_USE]:
-                return ACTION_FBM_USE, None
+                action = ACTION_FBM_USE
              
         elif phase == PHASE_FBM_WINNER:
             if round(1.2 * current_price) <= self.fair_price and action_masks[ACTION_FBM_INCR_20]:
-                return ACTION_FBM_INCR_20, None
+                action = ACTION_FBM_INCR_20
             elif round(1.1 * current_price) <= self.fair_price and action_masks[ACTION_FBM_INCR_10]:
-                return ACTION_FBM_INCR_10, None
+                action = ACTION_FBM_INCR_10
              
         elif phase == PHASE_FBM_REPLY: # This expects that the player_auction.current_prices has the updated price
             if current_price <= self.fair_price and action_masks[ACTION_FBM_TAKE]:
-                return ACTION_FBM_TAKE, None
+                action = ACTION_FBM_TAKE
             
         elif phase == PHASE_PAY:
             if action_masks[ACTION_PAY]:
-                return ACTION_PAY, None
+                action = ACTION_PAY
             else:
                 raise ValueError("Action pay is not available?")
-        
-        return ACTION_PASS,None
+
+        allowed_actions = [ACTION_LIST[index] for index, allowed in enumerate(action_masks) if allowed]
+        logger.debug(
+            "Decision player=%s team=%s phase=%s price=%s fair_price=%.2f allowed=%s selected=%s",
+            player_auction.player.name,
+            self.user.name,
+            phase,
+            current_price,
+            self.fair_price,
+            allowed_actions,
+            ACTION_LIST[action],
+        )
+        return action, None
 
 
 
@@ -118,8 +133,32 @@ class HeuresticPolicy:
         score = player_requirement * role_pressure * player_pressure * pos_discount
         fair_price = expected_price * spending_rate * 0.6 * (1 + score)
 
+        raw_fair_price = fair_price
         fair_price = min(fair_price, max_price)
-
+        fair_price = min(fair_price, self.user.remaining_purse)
+        logger.debug(
+            "Valuation team=%s player=%s progress=%.3f demand=%s role_demand=%s "
+            "expected_price=%.2f spending_rate=%.3f position_discount=%.3f "
+            "player_pressure=%.3f role_pressure=%.3f future_role_factor=%.3f "
+            "player_requirement=%.3f score=%.3f raw=%.2f max_price=%.2f purse=%s final=%.2f",
+            self.user.name,
+            self.current_player.name,
+            auction_progress,
+            player_demand,
+            player_demand_by_role[player_role],
+            expected_price,
+            spending_rate,
+            pos_discount,
+            player_pressure,
+            role_pressure,
+            future_role_factor,
+            player_requirement,
+            score,
+            raw_fair_price,
+            max_price,
+            self.user.remaining_purse,
+            fair_price,
+        )
         return fair_price
 
     def get_diff(self, target, role_count):
