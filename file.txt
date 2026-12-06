@@ -1,0 +1,316 @@
+diff --git a/README.md b/README.md
+index e69de29..958db7e 100644
+--- a/README.md
++++ b/README.md
+@@ -0,0 +1,13 @@
++# Logging
++
++Set `AUCTION_SIM_LOG_LEVEL` to control the amount of runtime detail:
++
++```sh
++AUCTION_SIM_LOG_LEVEL=INFO pkl-auction-simulator
++```
++
++- `WARNING` shows warnings and errors only.
++- `INFO` shows startup/data summaries and player sale or unsold outcomes.
++- `DEBUG` also shows each policy decision, auction phase/action transition, and the inputs used to calculate each fair price.
++
++The default is `INFO`. For a quieter run use `WARNING`; when investigating a problem use `DEBUG`.
+diff --git a/src/auction_sim/__init__.py b/src/auction_sim/__init__.py
+index 4505bad..753f9fa 100644
+--- a/src/auction_sim/__init__.py
++++ b/src/auction_sim/__init__.py
+@@ -1,2 +1,12 @@
++import logging
++
++from auction_sim.logging_config import configure_logging
++
++
++logger = logging.getLogger(__name__)
++
++
+ def main() -> None:
++    configure_logging()
++    logger.info("Starting auction simulator")
+     print("Hello from auction-sim!")
+diff --git a/src/auction_sim/decision_engine/engine.py b/src/auction_sim/decision_engine/engine.py
+index ef010ea..65609e5 100644
+--- a/src/auction_sim/decision_engine/engine.py
++++ b/src/auction_sim/decision_engine/engine.py
+@@ -2,14 +2,17 @@
+ 
+ # goal is to return a policy : deceasion engine
+ 
++import logging
+ import numpy as np
+ 
+ from auction_sim.core.models import Team, Player
+ from auction_sim.decision_engine.rule_based.adaptive_valuation.engine import HeuresticPolicy
+ 
++logger = logging.getLogger(__name__)
++
+ 
+ def get_model_based_policy():
+-    print("No model based models yet!") 
++    logger.warning("No model-based policies are available yet")
+ 
+ def get_rule_based_policy(
+         user : Team,
+diff --git a/src/auction_sim/decision_engine/rule_based/adaptive_valuation/engine.py b/src/auction_sim/decision_engine/rule_based/adaptive_valuation/engine.py
+index 048987f..edda448 100644
+--- a/src/auction_sim/decision_engine/rule_based/adaptive_valuation/engine.py
++++ b/src/auction_sim/decision_engine/rule_based/adaptive_valuation/engine.py
+@@ -1,4 +1,5 @@
+ from itertools import combinations
++import logging
+ import math
+ import random
+ from dataclasses import dataclass, field
+@@ -10,6 +11,8 @@ from auction_sim.decision_engine.constants import ACTION_BID, ACTION_FBM_INCR_10
+ from auction_sim.core.models import Player, Team, PlayerAuction
+ from auction_sim.decision_engine.rule_based.adaptive_valuation.target_player_role_distribution import distribution
+ 
++logger = logging.getLogger(__name__)
++
+ ROLE_CAP = {r: 3 for r in ROLE_LIST}
+ SIDE_DEF_CAP = 3
+ 
+@@ -53,36 +56,48 @@ class HeuresticPolicy:
+         if self.current_player is not player_auction.player:
+             self.current_player = player_auction.player
+             self.fair_price = self.get_fair_price()
+-            print(f"team : {self.user.name}, fair price calculate : {self.fair_price} \n")
++            logger.debug("Team %s fair price for %s: %.2f", self.user.name, self.current_player.name, self.fair_price)
+ 
+         phase = player_auction.phase
+         current_price = player_auction.current_price
++        action = ACTION_PASS
+ 
+         if phase == PHASE_NORMAL:
+             if self.fair_price >= 1 + current_price and action_masks[ACTION_BID]:
+-                return ACTION_BID, None
++                action = ACTION_BID
+              
+         elif phase == PHASE_FBM_ORIG:
+             if self.fair_price >= current_price and action_masks[ACTION_FBM_USE]:
+-                return ACTION_FBM_USE, None
++                action = ACTION_FBM_USE
+              
+         elif phase == PHASE_FBM_WINNER:
+             if round(1.2 * current_price) <= self.fair_price and action_masks[ACTION_FBM_INCR_20]:
+-                return ACTION_FBM_INCR_20, None
++                action = ACTION_FBM_INCR_20
+             elif round(1.1 * current_price) <= self.fair_price and action_masks[ACTION_FBM_INCR_10]:
+-                return ACTION_FBM_INCR_10, None
++                action = ACTION_FBM_INCR_10
+              
+         elif phase == PHASE_FBM_REPLY: # This expects that the player_auction.current_prices has the updated price
+             if current_price <= self.fair_price and action_masks[ACTION_FBM_TAKE]:
+-                return ACTION_FBM_TAKE, None
++                action = ACTION_FBM_TAKE
+             
+         elif phase == PHASE_PAY:
+             if action_masks[ACTION_PAY]:
+-                return ACTION_PAY, None
++                action = ACTION_PAY
+             else:
+                 raise ValueError("Action pay is not available?")
+-        
+-        return ACTION_PASS,None
++
++        allowed_actions = [ACTION_LIST[index] for index, allowed in enumerate(action_masks) if allowed]
++        logger.debug(
++            "Decision player=%s team=%s phase=%s price=%s fair_price=%.2f allowed=%s selected=%s",
++            player_auction.player.name,
++            self.user.name,
++            phase,
++            current_price,
++            self.fair_price,
++            allowed_actions,
++            ACTION_LIST[action],
++        )
++        return action, None
+ 
+ 
+ 
+@@ -118,8 +133,32 @@ class HeuresticPolicy:
+         score = player_requirement * role_pressure * player_pressure * pos_discount
+         fair_price = expected_price * spending_rate * 0.6 * (1 + score)
+ 
++        raw_fair_price = fair_price
+         fair_price = min(fair_price, max_price)
+-
++        fair_price = min(fair_price, self.user.remaining_purse)
++        logger.debug(
++            "Valuation team=%s player=%s progress=%.3f demand=%s role_demand=%s "
++            "expected_price=%.2f spending_rate=%.3f position_discount=%.3f "
++            "player_pressure=%.3f role_pressure=%.3f future_role_factor=%.3f "
++            "player_requirement=%.3f score=%.3f raw=%.2f max_price=%.2f purse=%s final=%.2f",
++            self.user.name,
++            self.current_player.name,
++            auction_progress,
++            player_demand,
++            player_demand_by_role[player_role],
++            expected_price,
++            spending_rate,
++            pos_discount,
++            player_pressure,
++            role_pressure,
++            future_role_factor,
++            player_requirement,
++            score,
++            raw_fair_price,
++            max_price,
++            self.user.remaining_purse,
++            fair_price,
++        )
+         return fair_price
+ 
+     def get_diff(self, target, role_count):
+diff --git a/src/auction_sim/env/pkl_auction_env.py b/src/auction_sim/env/pkl_auction_env.py
+index 87ec078..b3a92c5 100644
+--- a/src/auction_sim/env/pkl_auction_env.py
++++ b/src/auction_sim/env/pkl_auction_env.py
+@@ -1,3 +1,5 @@
++import logging
++
+ import gymnasium as gym
+ from gymnasium import spaces
+ import numpy as np
+@@ -6,6 +8,8 @@ import constants as cns
+ from core.auction_context import AuctionContext
+ from core.auction_state import AuctionState
+ 
++logger = logging.getLogger(__name__)
++
+ 
+ class PKLAuctionEnv(gym.Env):
+     """
+@@ -43,7 +47,7 @@ class PKLAuctionEnv(gym.Env):
+         self.player_idx = 0
+         self.done = False
+         if cns.MAX_TEAM_SIZE != len(self.teams):
+-            print("error team size is not matching")
++            logger.error("Team count mismatch: expected %s, got %s", cns.MAX_TEAM_SIZE, len(self.teams))
+         self.ctx = AuctionContext(self.players[self.player_idx], self.players_left_by_role)
+         self.state = AuctionState(self.teams, self.ctx)
+         
+@@ -165,7 +169,7 @@ class PKLAuctionEnv(gym.Env):
+             # we have to make sure the current team is acting agent
+             # precaution
+             if player.original_team != acting_id:
+-                print('cns.PHASE_FBM_ORIG started without going to orignal team')
++                logger.error("FBM_ORIG phase is active for team %s, not the player's original team %s", acting_id, player.original_team)
+             if player.original_team == acting_id:
+                 mask[cns.ACTION_PASS] = True
+                 if agent.can_use_fbm(price):
+@@ -174,7 +178,7 @@ class PKLAuctionEnv(gym.Env):
+         elif self.state.phase == cns.PHASE_FBM_WINNER:
+             # precaution
+             if ctx.last_bidder != acting_id:
+-                print('cns.PHASE_FBM_WINNER started without going to last bidder team')
++                logger.error("FBM_WINNER phase is active for team %s, not the last bidder %s", acting_id, ctx.last_bidder)
+             if ctx.last_bidder == acting_id:
+                 mask[cns.ACTION_PASS] = True
+                 price_10 = int(round(price * cns.FBM_MULT_10))
+@@ -187,7 +191,7 @@ class PKLAuctionEnv(gym.Env):
+         elif self.state.phase == cns.PHASE_FBM_REPLY:
+             # precaution
+             if player.original_team != acting_id:
+-                print('cns.PHASE_FBM_REPLY started without going to orignal team')
++                logger.error("FBM_REPLY phase is active for team %s, not the player's original team %s", acting_id, player.original_team)
+             if player.original_team == acting_id:
+                 mask[cns.ACTION_PASS] = True
+                 if agent.remaining_purse >= price:
+@@ -196,7 +200,7 @@ class PKLAuctionEnv(gym.Env):
+         elif self.state.phase == cns.PHASE_PAY:
+             mask[cns.ACTION_PAY] = True
+         else:
+-            print(f"{self.state.phase} this is not the correct phase in action mask")
++            logger.error("Cannot create action mask for unexpected phase %s", self.state.phase)
+         return mask
+     
+ 
+diff --git a/src/auction_sim/game.py b/src/auction_sim/game.py
+index 922767b..3a3671f 100644
+--- a/src/auction_sim/game.py
++++ b/src/auction_sim/game.py
+@@ -9,13 +9,17 @@ Interactive PKL auction CLI:
+ - QoL options: skip entire roles, set a price threshold to auto-skip prompts.
+ """
+ 
++import logging
+ import sys
+ import traceback
++from auction_sim.logging_config import configure_logging
+ import constants as cns
+ import data.data_loader as data_loader
+ from env.pkl_auction_env import PKLAuctionEnv
+ from policies.heurestic_policy import HeuresticPolicy
+ 
++logger = logging.getLogger(__name__)
++
+ # ---- helpers for robust input ----
+ def input_int(prompt, min_v=None, max_v=None, default=None):
+     while True:
+@@ -65,12 +69,14 @@ def input_yes_no(prompt, default="n"):
+ 
+ # ---- main game logic ----
+ def main():
++    configure_logging()
+     try:
+         print("Loading data...")
+         Teams, Players, total_players_by_role, max_attack, max_defense = data_loader.get_data()
+ 
+         n_teams = len(Teams)
+         print(f"Loaded {n_teams} teams and {len(Players)} players.")
++        logger.info("Loaded auction data teams=%s players=%s", n_teams, len(Players))
+ 
+         # show teams
+         print("\nTeams:")
+@@ -98,6 +104,7 @@ def main():
+         if not confirm:
+             print("Aborted by user.")
+             return
++        logger.info("Starting auction for team %s", user_team.name)
+ 
+         # create environment
+         env = PKLAuctionEnv(Teams, Players, total_players_by_role, max_attack, max_defense)
+@@ -134,7 +141,22 @@ def main():
+                 action = cns.ACTION_PASS
+ 
+             # perform step
++            logger.debug(
++                "Auction turn player=%s team=%s phase=%s price=%s action=%s",
++                env.state.ctx.player.name,
++                env.state.current_team().name,
++                env.state.phase,
++                env.state.ctx.current_price,
++                cns.ACTION_LIST[action],
++            )
+             obs, reward, terminated, truncated, info = env.step(action)
++            logger.debug(
++                "Auction state player_index=%s phase=%s done=%s reward=%s",
++                getattr(env, "player_idx", None),
++                env.state.phase,
++                env.done,
++                reward,
++            )
+ 
+             # detect player index change -> previous player's auction finished
+             curr_player_idx = getattr(env, "player_idx", None)
+@@ -169,11 +191,14 @@ def main():
+                     if owner:
+                         sold_to_user = (owner.team_id == user_team_id)
+                         if sold_to_user:
++                            logger.info("Player sold to user team player=%s role=%s price=%s", name, role, final_price)
+                             print(f"\n>>> {name} ({role}) SOLD to you for {final_price}")
+                         else:
++                            logger.info("Player sold player=%s role=%s team=%s price=%s", name, role, owner.name, final_price)
+                             print(f"\n>>> {name} ({role}) sold to {owner.name} for {final_price}")
+                     else:
+                         # unsold -> prompt user (respect skip settings)
++                        logger.info("Player unsold player=%s role=%s price=%s", name, role, final_price)
+                         print(f"\n>>> {name} ({role}) went UNSOLD at price {final_price}")
+                         skip_for_role = (role in skip_roles)
+                         skip_for_price = (price_skip > 0 and final_price is not None and final_price > price_skip)

@@ -1,3 +1,5 @@
+import logging
+
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
@@ -5,6 +7,8 @@ import numpy as np
 import constants as cns
 from core.auction_context import AuctionContext
 from core.auction_state import AuctionState
+
+logger = logging.getLogger(__name__)
 
 
 class PKLAuctionEnv(gym.Env):
@@ -43,7 +47,7 @@ class PKLAuctionEnv(gym.Env):
         self.player_idx = 0
         self.done = False
         if cns.MAX_TEAM_SIZE != len(self.teams):
-            print("error team size is not matching")
+            logger.error("Team count mismatch: expected %s, got %s", cns.MAX_TEAM_SIZE, len(self.teams))
         self.ctx = AuctionContext(self.players[self.player_idx], self.players_left_by_role)
         self.state = AuctionState(self.teams, self.ctx)
         
@@ -165,7 +169,7 @@ class PKLAuctionEnv(gym.Env):
             # we have to make sure the current team is acting agent
             # precaution
             if player.original_team != acting_id:
-                print('cns.PHASE_FBM_ORIG started without going to orignal team')
+                logger.error("FBM_ORIG phase is active for team %s, not the player's original team %s", acting_id, player.original_team)
             if player.original_team == acting_id:
                 mask[cns.ACTION_PASS] = True
                 if agent.can_use_fbm(price):
@@ -174,7 +178,7 @@ class PKLAuctionEnv(gym.Env):
         elif self.state.phase == cns.PHASE_FBM_WINNER:
             # precaution
             if ctx.last_bidder != acting_id:
-                print('cns.PHASE_FBM_WINNER started without going to last bidder team')
+                logger.error("FBM_WINNER phase is active for team %s, not the last bidder %s", acting_id, ctx.last_bidder)
             if ctx.last_bidder == acting_id:
                 mask[cns.ACTION_PASS] = True
                 price_10 = int(round(price * cns.FBM_MULT_10))
@@ -187,7 +191,7 @@ class PKLAuctionEnv(gym.Env):
         elif self.state.phase == cns.PHASE_FBM_REPLY:
             # precaution
             if player.original_team != acting_id:
-                print('cns.PHASE_FBM_REPLY started without going to orignal team')
+                logger.error("FBM_REPLY phase is active for team %s, not the player's original team %s", acting_id, player.original_team)
             if player.original_team == acting_id:
                 mask[cns.ACTION_PASS] = True
                 if agent.remaining_purse >= price:
@@ -196,7 +200,7 @@ class PKLAuctionEnv(gym.Env):
         elif self.state.phase == cns.PHASE_PAY:
             mask[cns.ACTION_PAY] = True
         else:
-            print(f"{self.state.phase} this is not the correct phase in action mask")
+            logger.error("Cannot create action mask for unexpected phase %s", self.state.phase)
         return mask
     
 
